@@ -57,6 +57,7 @@ button:active{border-color:var(--o)}
   <div id="bar"><span class="pl" id="meBox"></span><span>draw: <b id="dr">0</b></span><span class="pl" id="frBox"></span></div>
   <div id="board"></div>
   <p id="msg"></p>
+  <button id="sync" class="hide">resync</button>
   <button id="again" class="hide">next round</button>
   <div id="chat" class="hide">
     <div id="log"></div>
@@ -127,28 +128,69 @@ function renderBar(){
 // ----- board -----
 const cells=[];
 for(let i=0;i<9;i++){const c=document.createElement('div');c.className='cell';c.onclick=()=>tap(i);$('board').appendChild(c);cells.push(c);}
-function newRound(){
-  board=Array(9).fill('');over=false;
-  turn=(round%2==0)?'X':'O';   // starter alternates each round
-  cells.forEach(c=>{c.textContent='';c.className='cell'});
-  $('again').classList.add('hide');
-  say();
-}
 function say(m){if(m)lastMsg=m;$('msg').textContent=m||(turn==mySym?'your turn':fr.name+"'s turn");}
-function place(i,s){board[i]=s;cells[i].textContent=s;cells[i].classList.add(s.toLowerCase());
-  const w=LINES.find(l=>board[l[0]]&&board[l[0]]==board[l[1]]&&board[l[0]]==board[l[2]]);
-  if(w){over=true;w.forEach(k=>cells[k].classList.add('win'));
-    if(s==mySym){pts.me++;say('you win');}else{pts.fr++;say(fr.name+' wins');}}
-  else if(!board.includes('')){over=true;pts.dr++;say('draw');}
-  else{turn=(s=='X')?'O':'X';say();}
-  renderBar();
-  if(over)$('again').classList.remove('hide');
+// host is the source of truth: it owns the state and sends the full state after every change.
+// the joiner only asks for moves (resent until the state moves on) and draws whatever state it gets.
+let st=null,pending=null,lastChange=Date.now();
+const stNew=r=>({b:'.........',turn:(r%2==0)?'X':'O',round:r,over:false,w:null,res:'',seq:0,px:0,po:0,pd:0});
+const isHost=()=>mySym=='X';
+const validSt=x=>x&&typeof x=='object'&&/^[XO.]{9}$/.test(x.b)&&(x.turn=='X'||x.turn=='O')&&Number.isInteger(x.seq)&&Number.isInteger(x.round)&&
+  [x.px,x.po,x.pd].every(Number.isInteger)&&typeof x.over=='boolean'&&(x.w===null||(Array.isArray(x.w)&&x.w.every(k=>k>=0&&k<9)))&&['','X','O','d'].includes(x.res);
+function pushState(){if(conn&&conn.open&&st)conn.send({st});}
+function render(){
+  board=st.b.split('').map(x=>x=='.'?'':x);over=st.over;turn=st.turn;round=st.round;
+  cells.forEach((c,i)=>{c.textContent=board[i];c.className='cell'+(board[i]?' '+board[i].toLowerCase():'')+(st.w&&st.w.includes(i)?' win':'');});
+  pts.me=mySym=='X'?st.px:st.po;pts.fr=mySym=='X'?st.po:st.px;pts.dr=st.pd;
+  say(st.over?(st.res=='d'?'draw':st.res==mySym?'you win':fr.name+' wins'):'');
+  renderBar();$('again').classList.toggle('hide',!st.over);
+  lastChange=Date.now();$('sync').classList.add('hide');
+}
+function hostMove(i,s){
+  if(!st||st.over||st.turn!=s||st.b[i]!='.')return false;
+  const b=st.b.split('');b[i]=s;st.b=b.join('');
+  const w=LINES.find(l=>b[l[0]]!='.'&&b[l[0]]==b[l[1]]&&b[l[0]]==b[l[2]]);
+  if(w){st.over=true;st.w=w;st.res=s;if(s=='X')st.px++;else st.po++;}
+  else if(!b.includes('.')){st.over=true;st.res='d';st.pd++;}
+  else st.turn=(s=='X')?'O':'X';
+  st.seq++;render();pushState();return true;
+}
+function hostAgain(){
+  if(!st||!st.over)return;
+  st=Object.assign(stNew(st.round+1),{px:st.px,po:st.po,pd:st.pd,seq:st.seq+1});render();pushState();
 }
 function tap(i){
-  if(over||!conn||turn!=mySym||board[i])return;
-  place(i,mySym);conn.send({move:i});
+  if(!st||st.over||!conn||!conn.open||st.turn!=mySym||st.b[i]!='.')return;
+  if(isHost()){hostMove(i,'X');return;}
+  if(pending&&pending.seq==st.seq)return;   // already waiting for the host to answer
+  pending={mv:i,seq:st.seq};conn.send(pending);
 }
-$('again').onclick=()=>{round++;newRound();conn.send({again:1});};
+$('again').onclick=()=>{
+  if(isHost()){hostAgain();return;}
+  if(!st||!st.over)return;
+  pending={again:1,seq:st.seq};conn.send(pending);
+};
+$('sync').onclick=()=>{if(isHost())pushState();else if(conn&&conn.open)conn.send({sync:1});lastChange=Date.now();$('sync').classList.add('hide');};
+setInterval(()=>{   // joiner resends its request until the host's state moves on; stuck turns show a resync button
+  if(pending){if(st&&st.seq==pending.seq&&conn&&conn.open)conn.send(pending);else pending=null;}
+  if(!isHost()&&conn&&conn.open&&!st)conn.send({sync:1});
+},3000);
+setInterval(()=>{if(isHost())pushState();},12000);   // host heartbeat keeps the joiner in sync (kept slow for the relay's rate limit)
+setInterval(()=>{$('sync').classList.toggle('hide',!(st&&!st.over&&conn&&conn.open&&Date.now()-lastChange>8000));},1000);
+function gotState(x){
+  if(isHost()||!validSt(x))return;
+  if(st&&x.seq<st.seq)return;
+  const changed=!st||x.seq!=st.seq;
+  st=x;if(changed)render();
+}
+function gotRequest(d){   // host only
+  if(!isHost()||!st)return;
+  if(d.sync){pushState();return;}
+  if(d.seq===st.seq){
+    if(d.again)hostAgain();
+    else if(Number.isInteger(d.mv)&&d.mv>=0&&d.mv<9&&hostMove(d.mv,'O'))return;
+  }
+  pushState();   // stale or invalid request: just tell the joiner the real state
+}
 
 // ----- chat (shown with textContent only, so a message can never run as HTML) -----
 const MAX_LEN=30;   // message length cap
@@ -200,23 +242,26 @@ $('chatform').onsubmit=e=>{e.preventDefault();sendChat();$('chatin').focus();};
 // ----- connection -----
 function setup(c){
   conn=c;
-  c.on('error',e=>{if(!c.open)fail("couldn't connect to your friend ("+(e&&e.type||'error')+"), try again");});
-  c.on('open',()=>{clearTimeout(joinTimer);busy=false;$('code').textContent='';$('menu').classList.add('hide');$('game').classList.remove('hide');$('chat').classList.remove('hide');newRound();renderBar();sendProfile();});
+  c.on('open',()=>{clearTimeout(joinTimer);busy=false;$('code').textContent='';$('menu').classList.add('hide');$('game').classList.remove('hide');$('chat').classList.remove('hide');
+    if(isHost()&&!st){st=stNew(0);render();}
+    renderBar();sendProfile();pushState();});
+  c.on('rejoin',()=>{sendProfile();pushState();});
+  c.on('stale',()=>note('connection lost, waiting...'));
+  c.on('back',()=>{note('connected again');pushState();});
   c.on('data',d=>{
-    if(d.move!==undefined&&!over&&board[d.move]==='')place(d.move,mySym=='X'?'O':'X');
-    if(d.again){round++;newRound();}
+    if(d.st)gotState(d.st);
+    if(d.mv!==undefined||d.again||d.sync)gotRequest(d);
     if(d.profile)getProfile(d.profile);
     if(typeof d.chat=='string')getChat(d.chat);
     if(d.muted&&Date.now()>=frMuteUntil){frMuteUntil=Date.now()+MUTE_MS;note(fr.name+' is muted for 15 seconds');}
   });
-  c.on('close',()=>{over=true;say(fr.name+' left');});
 }
 // ----- relay: both players talk through a free public pub/sub relay (ntfy.sh, no account), so it works on any network -----
 const RELAY='https://ntfy.sh/',MAXP=3000;
 function makeRelay(code,role,onReady,onError){
   const topic='xoloyal-'+code,id=Math.random().toString(36).slice(2,10);
   let to=null,es=null,last=0,alive=null,hello=null,closed=false,queue=Promise.resolve(),seen=new Set(),parts={};
-  const h={open:()=>{},data:()=>{},close:()=>{}};
+  const h={open:()=>{},data:()=>{},close:()=>{},rejoin:()=>{},stale:()=>{},back:()=>{}};let stale=false,everOpen=false;
   const c={open:false,on(ev,f){h[ev]=f;return c;},
     send(o){if(closed)return;const j=JSON.stringify(o);
       if(j.length<=MAXP)post({d:o});
@@ -229,20 +274,20 @@ function makeRelay(code,role,onReady,onError){
     try{es&&es.close();}catch(e){}
     if(c.open){c.open=false;h.close();}}
   function opened(peerId){to=peerId;last=Date.now();c.open=true;clearInterval(hello);
-    alive=setInterval(()=>{post({p:1});if(Date.now()-last>25000){bye(false);}},6000);
-    setTimeout(()=>h.open(),0);}
+    if(!alive)alive=setInterval(()=>{if(role!='host')post({p:1});if(!stale&&Date.now()-last>40000){stale=true;h.stale();}},10000);
+    setTimeout(()=>{if(!everOpen){everOpen=true;h.open();}else h.rejoin();},0);}
   function got(m){
     if(!m||m.f===id||typeof m.f!='string')return;
     if(m.t&&m.t!==id)return;
     if(role=='host'){
-      if(m.h){if(!to||to===m.f){if(!c.open){to=m.f;post({w:1});opened(m.f);}else post({w:1});}else{post({full:1,t:m.f});}return;}
+      if(m.h){if(!to||to===m.f||Date.now()-last>30000){const fresh=to!==m.f;to=m.f;post({w:1});if(!c.open||fresh)opened(m.f);else h.rejoin();}else{post({full:1,t:m.f});}return;}
     }else{
       if(m.full&&!c.open){onError('room is full');return;}
       if(m.w&&!c.open){opened(m.f);return;}
     }
     if(!c.open||m.f!==to)return;
-    last=Date.now();
-    if(m.x){bye(false);return;}
+    last=Date.now();if(stale){stale=false;h.back();}
+    if(m.x)return;
     if(m.d!==undefined)h.data(m.d);
     else if(m.c){const [mid,i,n,p]=m.c;(parts[mid]=parts[mid]||[])[i]=p;
       if(parts[mid].filter(x=>x!==undefined).length==n){const j=parts[mid].join('');delete parts[mid];try{h.data(JSON.parse(j));}catch(e){}}}
@@ -256,7 +301,6 @@ function makeRelay(code,role,onReady,onError){
   es.onmessage=e=>{try{const ev=JSON.parse(e.data);if(seen.has(ev.id))return;seen.add(ev.id);got(JSON.parse(ev.message));}catch(x){}};
   es.onerror=()=>{if(!es.ready&&es.readyState==2)onError("couldn't reach the relay, check your internet");};
   c.destroy=()=>bye(true);
-  window.addEventListener('pagehide',()=>bye(true));
   return c;
 }
 function status(m){$('info').textContent=m;}
