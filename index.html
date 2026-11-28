@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>XO online</title>
+<style>
+/* soft colors: change these to restyle */
+:root{--bg:#0c0c0d;--card:#141415;--line:#2b2b2d;--text:#b9b9bb;--dim:#6f6f72;--x:#cfcfd1;--o:#a14747}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--text);font-family:monospace;text-align:center;user-select:none;padding:0 16px}
+h1{margin:20px 0 4px;font-size:24px;letter-spacing:6px;color:var(--dim);font-weight:normal}
+.hide{display:none}
+button,input{background:var(--card);color:var(--text);border:1px solid var(--line);padding:12px 20px;font:inherit;font-size:17px;border-radius:6px;margin:6px;text-align:center}
+input{width:170px;padding:12px 8px;font-size:15px}
+button:active{border-color:var(--o)}
+#profile{display:flex;align-items:center;justify-content:center;gap:8px;margin:8px 0}
+#profile input{width:140px;margin:0}
+#profile button{margin:0;padding:8px 12px;font-size:14px}
+.av{width:28px;height:28px;border-radius:50%;object-fit:cover;background:var(--line);color:var(--dim);display:inline-flex;align-items:center;justify-content:center;font-size:14px;vertical-align:middle;flex:none}
+#bar .pl{display:flex;align-items:center;gap:6px;max-width:42%;word-break:break-word}
+#log .row{display:flex;gap:6px;align-items:flex-start}
+#log .av{width:20px;height:20px;font-size:11px}
+#info{color:var(--dim);margin:14px 0;min-height:22px}
+#code{font-size:34px;letter-spacing:8px;color:var(--o);margin:10px}
+#bar{display:flex;justify-content:space-around;align-items:center;font-size:14px;margin:12px 0;gap:6px}
+#bar b{color:var(--o)}
+#board{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;width:min(90vw,330px);margin:12px auto}
+.cell{aspect-ratio:1;background:var(--card);border:1px solid var(--line);border-radius:8px;font-size:52px;display:flex;align-items:center;justify-content:center}
+.cell.x{color:var(--x)}.cell.o{color:var(--o)}
+.cell.win{border-color:var(--o)}
+#msg{min-height:26px}
+#chat{width:min(90vw,330px);margin:8px auto}
+#log{scrollbar-width:thin;scrollbar-color:#2b2b2d #141415;height:150px;overflow-y:auto;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px;font-size:14px;word-break:break-word}
+#log div{margin:3px 0}#log .me{color:var(--x)}#log .fr{color:var(--o)}
+#mute{color:var(--o);font-size:13px;min-height:18px}
+#log .note{color:var(--dim)}
+#chatform{margin:0}
+#chatrow{display:flex}#chatrow input{flex:1;width:auto;margin:6px 6px 0 0}#chatrow button{margin:6px 0 0;padding:10px 14px}
+</style></head><body>
+<h1>X O</h1>
+
+<div id="menu">
+  <div id="profile">
+    <span id="myav"></span>
+    <input id="name" maxlength="16" placeholder="your name">
+    <button id="pic">picture</button>
+    <input id="file" type="file" accept="image/*" class="hide">
+  </div>
+  <p id="info">play with a friend, live</p>
+  <input id="hostcode" maxlength="12" placeholder="code (optional)">
+  <button id="host">create room</button><br>
+  <input id="join" maxlength="12" placeholder="room code">
+  <button id="go">join</button>
+</div>
+
+<div id="game" class="hide">
+  <div id="code"></div>
+  <div id="bar"><span class="pl" id="meBox"></span><span>draw: <b id="dr">0</b></span><span class="pl" id="frBox"></span></div>
+  <div id="board"></div>
+  <p id="msg"></p>
+  <button id="again" class="hide">next round</button>
+  <div id="chat" class="hide">
+    <div id="log"></div>
+    <div id="mute"></div>
+    <form id="chatform" autocomplete="off"><div id="chatrow"><input id="chatin" maxlength="30" enterkeyhint="send" placeholder="message"><button id="send" type="submit">send</button></div></form>
+  </div>
+</div>
+
+<script>
+const PREFIX='xo-spirit-';   // keeps our rooms separate from other apps on the public broker
+const clean=v=>v.trim().toLowerCase().replace(/[^a-z0-9]/g,'');
+function randomCode(){   // 6 random lowercase letters and digits
+  const chars='abcdefghijklmnopqrstuvwxyz0123456789';let c='';
+  for(let i=0;i<6;i++)c+=chars[Math.floor(Math.random()*chars.length)];
+  return c;
+}
+const LINES=[[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+const $=id=>document.getElementById(id);
+let lastMsg='',peer,conn,mySym,board,turn,over,round=0,pts={me:0,dr:0,fr:0};
+
+// ----- profile: name + small avatar, saved in this browser -----
+const NAME_MAX=16,AV_SIZE=96,AV_MAX_CHARS=20000;     // avatar is a 96px jpeg, about 3-8 KB
+const AV_OK=/^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/;   // only a jpeg data URL is accepted from a friend
+const cleanName=v=>String(v||'').replace(/[\u0000-\u001f<>]/g,'').trim().slice(0,NAME_MAX);
+let me={name:'',avatar:''},fr={name:'friend',avatar:''};
+try{const p=JSON.parse(localStorage.getItem('xoProfile')||'{}');me.name=cleanName(p.name);if(AV_OK.test(p.avatar||'')&&p.avatar.length<=AV_MAX_CHARS)me.avatar=p.avatar;}catch(e){}
+function saveProfile(){try{localStorage.setItem('xoProfile',JSON.stringify(me));}catch(e){}}
+function avatarEl(p){   // image if there is one, else a circle with the first letter. names go in as text only
+  if(p.avatar){const i=document.createElement('img');i.className='av';i.src=p.avatar;i.alt='';return i;}
+  const d=document.createElement('span');d.className='av';d.textContent=(p.name||'?').charAt(0).toUpperCase();return d;
+}
+function showMyAv(){$('myav').replaceChildren(avatarEl(me));}
+$('name').value=me.name;showMyAv();
+$('name').oninput=()=>{me.name=cleanName($('name').value);saveProfile();showMyAv();};
+$('pic').onclick=()=>$('file').click();
+$('file').onchange=()=>{const f=$('file').files[0];if(f)processAvatar(f);$('file').value='';};
+function processAvatar(file,cb){   // shrink to 96x96 (centered crop) as jpeg
+  if(!file||!/^image\//.test(file.type))return cb&&cb(false);
+  const url=URL.createObjectURL(file),img=new Image();
+  img.onload=()=>{
+    const c=document.createElement('canvas');c.width=c.height=AV_SIZE;
+    const s=Math.min(img.width,img.height);
+    c.getContext('2d').drawImage(img,(img.width-s)/2,(img.height-s)/2,s,s,0,0,AV_SIZE,AV_SIZE);
+    URL.revokeObjectURL(url);
+    const data=c.toDataURL('image/jpeg',0.7);
+    if(AV_OK.test(data)&&data.length<=AV_MAX_CHARS){me.avatar=data;saveProfile();showMyAv();cb&&cb(true);}
+    else{$('info').textContent='picture too big, try another';cb&&cb(false);}
+  };
+  img.onerror=()=>{URL.revokeObjectURL(url);$('info').textContent="couldn't read that picture";cb&&cb(false);};
+  img.src=url;
+}
+function sendProfile(){if(conn&&conn.open)conn.send({profile:{name:me.name,avatar:me.avatar}});}
+function getProfile(p){   // validate everything from the friend
+  if(!p||typeof p!='object')return;
+  fr.name=cleanName(p.name)||'friend';
+  fr.avatar=(typeof p.avatar=='string'&&p.avatar.length<=AV_MAX_CHARS&&AV_OK.test(p.avatar))?p.avatar:'';
+  renderBar();if(!over)say();
+}
+function renderBar(){
+  const a=$('meBox'),b=$('frBox');
+  a.replaceChildren(avatarEl(me),document.createTextNode((me.name||'you')+': '));
+  const sa=document.createElement('b');sa.textContent=pts.me;a.appendChild(sa);
+  b.replaceChildren(avatarEl(fr),document.createTextNode(fr.name+': '));
+  const sb=document.createElement('b');sb.textContent=pts.fr;b.appendChild(sb);
+  $('dr').textContent=pts.dr;
+}
+
+// ----- board -----
+const cells=[];
+for(let i=0;i<9;i++){const c=document.createElement('div');c.className='cell';c.onclick=()=>tap(i);$('board').appendChild(c);cells.push(c);}
+function newRound(){
+  board=Array(9).fill('');over=false;
+  turn=(round%2==0)?'X':'O';   // starter alternates each round
+  cells.forEach(c=>{c.textContent='';c.className='cell'});
+  $('again').classList.add('hide');
+  say();
+}
+function say(m){if(m)lastMsg=m;$('msg').textContent=m||(turn==mySym?'your turn':fr.name+"'s turn");}
+function place(i,s){board[i]=s;cells[i].textContent=s;cells[i].classList.add(s.toLowerCase());
+  const w=LINES.find(l=>board[l[0]]&&board[l[0]]==board[l[1]]&&board[l[0]]==board[l[2]]);
+  if(w){over=true;w.forEach(k=>cells[k].classList.add('win'));
+    if(s==mySym){pts.me++;say('you win');}else{pts.fr++;say(fr.name+' wins');}}
+  else if(!board.includes('')){over=true;pts.dr++;say('draw');}
+  else{turn=(s=='X')?'O':'X';say();}
+  renderBar();
+  if(over)$('again').classList.remove('hide');
+}
+function tap(i){
+  if(over||!conn||turn!=mySym||board[i])return;
+  place(i,mySym);conn.send({move:i});
+}
+$('again').onclick=()=>{round++;newRound();conn.send({again:1});};
+
+// ----- chat (shown with textContent only, so a message can never run as HTML) -----
+const MAX_LEN=30;   // message length cap
+// anti-spam: max 4 messages per 5 seconds, break it and you are muted for 15 seconds
+const MAX_MSGS=4,WINDOW_MS=5000,MUTE_MS=15000;
+const sentTimes=[],gotTimes=[];
+let myMuteUntil=0,frMuteUntil=0;
+function allowed(list){   // true if one more message fits in the window
+  const now=Date.now();
+  while(list.length&&now-list[0]>WINDOW_MS)list.shift();
+  if(list.length>=MAX_MSGS)return false;
+  list.push(now);return true;
+}
+function addRow(row){
+  const log=$('log');log.appendChild(row);
+  while(log.children.length>50)log.removeChild(log.firstChild);   // keep last 50
+  log.scrollTop=log.scrollHeight;
+}
+function note(t){const r=document.createElement('div');r.className='note';r.textContent=t;addRow(r);}
+function addChat(who,text){
+  const p=who=='me'?me:fr;
+  const row=document.createElement('div');row.className='row '+who;
+  const t=document.createElement('span');t.textContent=(who=='me'?(me.name||'you'):fr.name)+': '+text.slice(0,MAX_LEN);
+  row.appendChild(avatarEl(p));row.appendChild(t);addRow(row);
+}
+setInterval(()=>{   // countdown under the chat box
+  const left=myMuteUntil-Date.now();
+  $('mute').textContent=left>0?'max 4 messages per 5 seconds. muted for '+Math.ceil(left/1000)+'s':'';
+},500);
+function sendChat(){
+  const v=$('chatin').value.trim();
+  if(!v||!conn||!conn.open)return;
+  if(Date.now()<myMuteUntil)return;
+  if(!allowed(sentTimes)){
+    myMuteUntil=Date.now()+MUTE_MS;conn.send({muted:1});
+    note('slow down, you are muted for 15 seconds');return;
+  }
+  conn.send({chat:v.slice(0,MAX_LEN)});addChat('me',v);$('chatin').value='';
+}
+function getChat(text){   // the receiving side enforces the rule too
+  const now=Date.now();
+  if(now<frMuteUntil)return;   // muted friend: drop everything
+  if(!allowed(gotTimes)){frMuteUntil=now+MUTE_MS;note(fr.name+' is muted for 15 seconds');return;}
+  addChat('fr',text);
+}
+// the form handles Enter on desktop and the send key on phone keyboards
+$('chatform').onsubmit=e=>{e.preventDefault();sendChat();$('chatin').focus();};
+
+// ----- connection (PeerJS public broker, no account) -----
+function setup(c){
+  conn=c;
+  c.on('open',()=>{$('menu').classList.add('hide');$('game').classList.remove('hide');$('chat').classList.remove('hide');newRound();renderBar();sendProfile();});
+  c.on('data',d=>{
+    if(d.move!==undefined&&!over&&board[d.move]==='')place(d.move,mySym=='X'?'O':'X');
+    if(d.again){round++;newRound();}
+    if(d.profile)getProfile(d.profile);
+    if(typeof d.chat=='string')getChat(d.chat);
+    if(d.muted&&Date.now()>=frMuteUntil){frMuteUntil=Date.now()+MUTE_MS;note(fr.name+' is muted for 15 seconds');}
+  });
+  c.on('close',()=>{over=true;say(fr.name+' left');});
+}
+// load the PeerJS library, trying 2 sources
+const LIBS=['https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js','https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'];
+function loadLib(i,done){
+  if(window.Peer)return done(true);
+  if(i>=LIBS.length)return done(false);
+  const t=document.createElement('script');t.src=LIBS[i];
+  t.onload=()=>done(!!window.Peer);t.onerror=()=>loadLib(i+1,done);
+  document.head.appendChild(t);
+}
+function status(m){$('info').textContent=m;}
+function fail(m){status(m);if(peer){try{peer.destroy()}catch(e){}peer=null;}busy=false;}
+let busy=false,timer;
+function start(onReady){
+  if(busy)return;busy=true;status('connecting...');
+  timer=setTimeout(()=>fail("couldn't reach the server, check your internet and try again"),12000);
+  loadLib(0,ok=>{
+    if(!ok){clearTimeout(timer);return fail("couldn't load the game library, check your internet");}
+    onReady();
+  });
+}
+function errText(e){
+  if(e.type=='peer-unavailable')return 'room not found, check the code';
+  if(e.type=='unavailable-id')return 'code taken, pick another';
+  return "couldn't connect ("+e.type+"), try again";
+}
+function hostRoom(){
+  const code=clean($('hostcode').value)||randomCode();
+  peer=new Peer(PREFIX+code);
+  peer.on('open',()=>{clearTimeout(timer);busy=false;mySym='X';$('menu').classList.add('hide');$('game').classList.remove('hide');
+    $('code').textContent=code.toUpperCase();$('msg').textContent='waiting for friend... tell them this code';board=Array(9).fill('');over=true;renderBar();});
+  peer.on('connection',c=>{
+    if(conn&&conn.open){c.on('open',()=>c.close());return;}   // room already has a player
+    $('code').textContent='';setup(c);});
+  peer.on('error',e=>{clearTimeout(timer);fail(errText(e));});
+}
+function joinRoom(){
+  peer=new Peer();
+  peer.on('open',()=>{clearTimeout(timer);busy=false;mySym='O';status('joining...');setup(peer.connect(PREFIX+clean($('join').value),{reliable:true}));});
+  peer.on('error',e=>{clearTimeout(timer);fail(errText(e));});
+}
+$('host').onclick=()=>start(hostRoom);
+$('go').onclick=()=>{if(!clean($('join').value)){status('enter the room code');return;}start(joinRoom);};
+</script></body></html>
