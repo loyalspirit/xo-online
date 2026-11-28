@@ -258,7 +258,7 @@ function setup(c){
   });
 }
 // ----- relay: both players talk through a free public pub/sub relay (ntfy.sh, no account), so it works on any network -----
-const VER='v4',RELAY='https://ntfy.sh/',MAXP=3000;
+const VER='v5',RELAY='https://ntfy.sh/',MAXP=3000;
 const DG={sent:0,recv:0,http:'-',sse:'-',rx:0,err:0,role:'-'};
 function makeRelay(code,role,onReady,onError){
   const topic='xoloyal-'+code,id=Math.random().toString(36).slice(2,10);
@@ -317,7 +317,8 @@ function makeRelay(code,role,onReady,onError){
   c.destroy=()=>bye(true);
   return c;
 }
-function diagTick(){const d=$('diag');if(!d)return;
+const DEBUG=/[?&]debug=1/.test(location.search);
+function diagTick(){const d=$('diag');if(!d)return;if(!DEBUG){d.style.display='none';return;}
   const q=pending?' pend':'';
   d.textContent=VER+' '+DG.role+' sent '+DG.sent+' got '+DG.recv+' seq '+(st?st.seq:'-')+' http '+DG.http+' sse '+DG.sse+(DG.rx?' rx '+Math.round((Date.now()-DG.rx)/1000)+'s':'')+q;}
 setInterval(diagTick,1000);
