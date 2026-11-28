@@ -198,8 +198,13 @@ function getChat(text){   // the receiving side enforces the rule too
 $('chatform').onsubmit=e=>{e.preventDefault();sendChat();$('chatin').focus();};
 
 // ----- connection (PeerJS public broker, no account) -----
+const ICE={config:{iceServers:[
+ {urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302','stun:stun2.l.google.com:19302','stun:stun.cloudflare.com:3478','stun:global.stun.twilio.com:3478']},
+ {urls:['turn:openrelay.metered.ca:80','turn:openrelay.metered.ca:443','turn:openrelay.metered.ca:443?transport=tcp'],username:'openrelayproject',credential:'openrelayproject'}
+],iceCandidatePoolSize:4}};
 function setup(c){
   conn=c;
+  c.on('error',e=>{if(!c.open)fail("couldn't connect to your friend ("+(e&&e.type||'error')+"), try again");});
   c.on('open',()=>{$('menu').classList.add('hide');$('game').classList.remove('hide');$('chat').classList.remove('hide');newRound();renderBar();sendProfile();});
   c.on('data',d=>{
     if(d.move!==undefined&&!over&&board[d.move]==='')place(d.move,mySym=='X'?'O':'X');
@@ -220,7 +225,7 @@ function loadLib(i,done){
   document.head.appendChild(t);
 }
 function status(m){$('info').textContent=m;}
-function fail(m){status(m);if(peer){try{peer.destroy()}catch(e){}peer=null;}busy=false;}
+function fail(m){clearTimeout(joinTimer);status(m);if(peer){try{peer.destroy()}catch(e){}peer=null;}busy=false;}
 let busy=false,timer;
 function start(onReady){
   if(busy)return;busy=true;status('connecting...');
@@ -237,7 +242,7 @@ function errText(e){
 }
 function hostRoom(){
   const code=clean($('hostcode').value)||randomCode();
-  peer=new Peer(PREFIX+code);
+  peer=new Peer(PREFIX+code,ICE);
   peer.on('open',()=>{clearTimeout(timer);busy=false;mySym='X';$('menu').classList.add('hide');$('game').classList.remove('hide');
     $('code').textContent=code.toUpperCase();$('msg').textContent='waiting for friend... tell them this code';board=Array(9).fill('');over=true;renderBar();});
   peer.on('connection',c=>{
@@ -245,11 +250,23 @@ function hostRoom(){
     $('code').textContent='';setup(c);});
   peer.on('error',e=>{clearTimeout(timer);fail(errText(e));});
 }
+let joinTry=0,joinTimer;
 function joinRoom(){
-  peer=new Peer();
-  peer.on('open',()=>{clearTimeout(timer);busy=false;mySym='O';status('joining...');setup(peer.connect(PREFIX+clean($('join').value),{reliable:true}));});
-  peer.on('error',e=>{clearTimeout(timer);fail(errText(e));});
+  const code=clean($('join').value);
+  peer=new Peer(undefined,ICE);
+  peer.on('open',()=>{clearTimeout(timer);busy=false;mySym='O';status(joinTry?'joining... (retry '+joinTry+')':'joining...');
+    const c=peer.connect(PREFIX+code,{reliable:true});setup(c);
+    clearTimeout(joinTimer);
+    joinTimer=setTimeout(()=>{
+      if(c.open)return;
+      try{c.close()}catch(e){}
+      if(joinTry<2){joinTry++;try{peer.destroy()}catch(e){}peer=null;busy=false;status('taking long, retrying...');start(joinRoom);}
+      else{joinTry=0;fail("couldn't connect to the room after 3 tries. check the code and that your friend still has the page open, or try a different network");}
+    },15000);
+    c.on('open',()=>{clearTimeout(joinTimer);joinTry=0;});
+  });
+  peer.on('error',e=>{clearTimeout(timer);clearTimeout(joinTimer);joinTry=0;fail(errText(e));});
 }
 $('host').onclick=()=>start(hostRoom);
-$('go').onclick=()=>{if(!clean($('join').value)){status('enter the room code');return;}start(joinRoom);};
+$('go').onclick=()=>{joinTry=0;if(!clean($('join').value)){status('enter the room code');return;}start(joinRoom);};
 </script></body></html>
