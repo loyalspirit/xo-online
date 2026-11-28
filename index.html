@@ -57,6 +57,7 @@ button:active{border-color:var(--o)}
   <div id="bar"><span class="pl" id="meBox"></span><span>draw: <b id="dr">0</b></span><span class="pl" id="frBox"></span></div>
   <div id="board"></div>
   <p id="msg"></p>
+  <div id="diag" style="font-size:11px;color:#6f6f72;margin:4px"></div>
   <button id="sync" class="hide">resync</button>
   <button id="again" class="hide">next round</button>
   <div id="chat" class="hide">
@@ -257,7 +258,8 @@ function setup(c){
   });
 }
 // ----- relay: both players talk through a free public pub/sub relay (ntfy.sh, no account), so it works on any network -----
-const RELAY='https://ntfy.sh/',MAXP=3000;
+const VER='v4',RELAY='https://ntfy.sh/',MAXP=3000;
+const DG={sent:0,recv:0,http:'-',sse:'-',rx:0,err:0,role:'-'};
 function makeRelay(code,role,onReady,onError){
   const topic='xoloyal-'+code,id=Math.random().toString(36).slice(2,10);
   let to=null,es=null,last=0,alive=null,hello=null,closed=false,queue=Promise.resolve(),seen=new Set(),parts={};
@@ -268,7 +270,10 @@ function makeRelay(code,role,onReady,onError){
       else{const mid=Math.random().toString(36).slice(2,8),n=Math.ceil(j.length/MAXP);for(let i=0;i<n;i++)post({c:[mid,i,n,j.slice(i*MAXP,(i+1)*MAXP)]});}},
     close(){bye(true);}};
   function post(m){m.f=id;if(to)m.t=to;const body=JSON.stringify(m);
-    queue=queue.then(()=>fetch(RELAY+topic,{method:'POST',body}).catch(()=>{}));return queue;}
+    queue=queue.then(async()=>{for(let k=0;k<4;k++){
+      try{const r=await fetch(RELAY+topic,{method:'POST',body});DG.http=r.status;if(r.ok){DG.sent++;return;}
+        await new Promise(z=>setTimeout(z,r.status==429?6000:1000*(k+1)));}
+      catch(e){DG.http='net';DG.err++;await new Promise(z=>setTimeout(z,1000*(k+1)));}}});return queue;}
   function bye(tell){if(closed)return;closed=true;clearInterval(alive);clearInterval(hello);
     if(tell){try{navigator.sendBeacon(RELAY+topic,JSON.stringify({f:id,t:to,x:1}));}catch(e){}}
     try{es&&es.close();}catch(e){}
@@ -292,17 +297,30 @@ function makeRelay(code,role,onReady,onError){
     else if(m.c){const [mid,i,n,p]=m.c;(parts[mid]=parts[mid]||[])[i]=p;
       if(parts[mid].filter(x=>x!==undefined).length==n){const j=parts[mid].join('');delete parts[mid];try{h.data(JSON.parse(j));}catch(e){}}}
   }
-  es=new EventSource(RELAY+topic+'/sse');
-  es.onopen=()=>{
-    if(es.ready)return;es.ready=true;
-    if(role=='host')onReady();
-    else{post({h:1});hello=setInterval(()=>{if(!c.open)post({h:1});},2500);}
-  };
-  es.onmessage=e=>{try{const ev=JSON.parse(e.data);if(seen.has(ev.id))return;seen.add(ev.id);got(JSON.parse(ev.message));}catch(x){}};
-  es.onerror=()=>{if(!es.ready&&es.readyState==2)onError("couldn't reach the relay, check your internet");};
+  let lastId='',started=false;
+  function sub(){
+    if(closed)return;
+    try{es&&es.close();}catch(e){}
+    es=new EventSource(RELAY+topic+'/sse?since='+(lastId||'10s'));
+    es.onopen=()=>{DG.sse='open';
+      if(started)return;started=true;
+      if(role=='host')onReady();
+      else{post({h:1});hello=setInterval(()=>{if(!c.open)post({h:1});},2500);}
+    };
+    es.onmessage=e=>{try{const ev=JSON.parse(e.data);DG.rx=Date.now();if(ev.id)lastId=ev.id;if(seen.has(ev.id))return;seen.add(ev.id);DG.recv++;got(JSON.parse(ev.message));}catch(x){}};
+    es.onerror=()=>{DG.sse='err';if(!started&&es.readyState==2)onError("couldn't reach the relay, check your internet");};
+  }
+  sub();
+  // phones can silently stall a long-lived connection: reopen it (replaying from the last message id) when nothing has arrived for a while
+  const watch=setInterval(()=>{if(closed){clearInterval(watch);return;}if(Date.now()-DG.rx>20000){DG.sse='reopen';sub();DG.rx=Date.now();}},5000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!closed){sub();}});
   c.destroy=()=>bye(true);
   return c;
 }
+function diagTick(){const d=$('diag');if(!d)return;
+  const q=pending?' pend':'';
+  d.textContent=VER+' '+DG.role+' sent '+DG.sent+' got '+DG.recv+' seq '+(st?st.seq:'-')+' http '+DG.http+' sse '+DG.sse+(DG.rx?' rx '+Math.round((Date.now()-DG.rx)/1000)+'s':'')+q;}
+setInterval(diagTick,1000);
 function status(m){$('info').textContent=m;}
 function fail(m){clearTimeout(timer);clearTimeout(joinTimer);status(m);if(peer){try{peer.destroy()}catch(e){}peer=null;}busy=false;}
 let busy=false,timer,joinTimer;
@@ -312,6 +330,7 @@ function start(onReady){
   onReady();
 }
 function hostRoom(){
+  DG.role='host';
   const code=clean($('hostcode').value)||randomCode();
   peer=makeRelay(code,'host',()=>{
     clearTimeout(timer);busy=false;mySym='X';$('menu').classList.add('hide');$('game').classList.remove('hide');
@@ -320,6 +339,7 @@ function hostRoom(){
   setup(peer);
 }
 function joinRoom(){
+  DG.role='join';
   const code=clean($('join').value);
   let c;
   const gone=m=>fail(m);
