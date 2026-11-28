@@ -159,8 +159,10 @@ function hostAgain(){
   if(!st||!st.over)return;
   st=Object.assign(stNew(st.round+1),{px:st.px,po:st.po,pd:st.pd,seq:st.seq+1});render();pushState();
 }
+let lastTap=0;
 function tap(i){
   if(!st||st.over||!conn||!conn.open||st.turn!=mySym||st.b[i]!='.')return;
+  if(Date.now()-lastTap<250)return;lastTap=Date.now();   // ignore bounce / spam taps
   if(isHost()){hostMove(i,'X');return;}
   if(pending&&pending.seq==st.seq)return;   // already waiting for the host to answer
   pending={mv:i,seq:st.seq};conn.send(pending);
@@ -250,6 +252,7 @@ function setup(c){
   c.on('stale',()=>note('connection lost, waiting...'));
   c.on('back',()=>{note('connected again');pushState();});
   c.on('data',d=>{
+    if(d.move!==undefined){if(!c.warned){c.warned=1;note('your friend has an old version of the page, ask them to reload');}return;}
     if(d.st)gotState(d.st);
     if(d.mv!==undefined||d.again||d.sync)gotRequest(d);
     if(d.profile)getProfile(d.profile);
@@ -258,7 +261,7 @@ function setup(c){
   });
 }
 // ----- relay: both players talk through a free public pub/sub relay (ntfy.sh, no account), so it works on any network -----
-const VER='v5',RELAY='https://ntfy.sh/',MAXP=3000;
+const VER='v6',RELAY='https://ntfy.sh/',MAXP=3000;
 const DG={sent:0,recv:0,http:'-',sse:'-',rx:0,err:0,role:'-'};
 function makeRelay(code,role,onReady,onError){
   const topic='xoloyal-'+code,id=Math.random().toString(36).slice(2,10);
@@ -269,11 +272,21 @@ function makeRelay(code,role,onReady,onError){
       if(j.length<=MAXP)post({d:o});
       else{const mid=Math.random().toString(36).slice(2,8),n=Math.ceil(j.length/MAXP);for(let i=0;i<n;i++)post({c:[mid,i,n,j.slice(i*MAXP,(i+1)*MAXP)]});}},
     close(){bye(true);}};
+  const outq=[];let pumping=false;
   function post(m){m.f=id;if(to)m.t=to;const body=JSON.stringify(m);
-    queue=queue.then(async()=>{for(let k=0;k<4;k++){
-      try{const r=await fetch(RELAY+topic,{method:'POST',body});DG.http=r.status;if(r.ok){DG.sent++;return;}
-        await new Promise(z=>setTimeout(z,r.status==429?6000:1000*(k+1)));}
-      catch(e){DG.http='net';DG.err++;await new Promise(z=>setTimeout(z,1000*(k+1)));}}});return queue;}
+    // a newer state or request replaces an older one that has not left yet, so a slow relay never sends stale ones
+    const kind=(m.d&&m.d.st)?'st':(m.d&&(m.d.mv!==undefined||m.d.again||m.d.sync))?'req':'';
+    if(kind){const ex=outq.find(x=>x.kind===kind&&!x.started);if(ex){ex.body=body;return;}}
+    outq.push({body,kind,started:false});pump();}
+  async function pump(){
+    if(pumping)return;pumping=true;
+    while(outq.length){const it=outq[0];it.started=true;
+      for(let k=0;k<4;k++){
+        try{const r=await fetch(RELAY+topic,{method:'POST',body:it.body});DG.http=r.status;if(r.ok){DG.sent++;break;}
+          await new Promise(z=>setTimeout(z,r.status==429?6000:1000*(k+1)));}
+        catch(e){DG.http='net';DG.err++;await new Promise(z=>setTimeout(z,1000*(k+1)));}}
+      outq.shift();}
+    pumping=false;}
   function bye(tell){if(closed)return;closed=true;clearInterval(alive);clearInterval(hello);
     if(tell){try{navigator.sendBeacon(RELAY+topic,JSON.stringify({f:id,t:to,x:1}));}catch(e){}}
     try{es&&es.close();}catch(e){}
