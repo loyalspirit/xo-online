@@ -197,15 +197,11 @@ function getChat(text){   // the receiving side enforces the rule too
 // the form handles Enter on desktop and the send key on phone keyboards
 $('chatform').onsubmit=e=>{e.preventDefault();sendChat();$('chatin').focus();};
 
-// ----- connection (PeerJS public broker, no account) -----
-const ICE={config:{iceServers:[
- {urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302','stun:stun2.l.google.com:19302','stun:stun.cloudflare.com:3478','stun:global.stun.twilio.com:3478']},
- {urls:['turn:openrelay.metered.ca:80','turn:openrelay.metered.ca:443','turn:openrelay.metered.ca:443?transport=tcp'],username:'openrelayproject',credential:'openrelayproject'}
-],iceCandidatePoolSize:4}};
+// ----- connection -----
 function setup(c){
   conn=c;
   c.on('error',e=>{if(!c.open)fail("couldn't connect to your friend ("+(e&&e.type||'error')+"), try again");});
-  c.on('open',()=>{$('menu').classList.add('hide');$('game').classList.remove('hide');$('chat').classList.remove('hide');newRound();renderBar();sendProfile();});
+  c.on('open',()=>{clearTimeout(joinTimer);busy=false;$('code').textContent='';$('menu').classList.add('hide');$('game').classList.remove('hide');$('chat').classList.remove('hide');newRound();renderBar();sendProfile();});
   c.on('data',d=>{
     if(d.move!==undefined&&!over&&board[d.move]==='')place(d.move,mySym=='X'?'O':'X');
     if(d.again){round++;newRound();}
@@ -215,58 +211,81 @@ function setup(c){
   });
   c.on('close',()=>{over=true;say(fr.name+' left');});
 }
-// load the PeerJS library, trying 2 sources
-const LIBS=['https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js','https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'];
-function loadLib(i,done){
-  if(window.Peer)return done(true);
-  if(i>=LIBS.length)return done(false);
-  const t=document.createElement('script');t.src=LIBS[i];
-  t.onload=()=>done(!!window.Peer);t.onerror=()=>loadLib(i+1,done);
-  document.head.appendChild(t);
+// ----- relay: both players talk through a free public pub/sub relay (ntfy.sh, no account), so it works on any network -----
+const RELAY='https://ntfy.sh/',MAXP=3000;
+function makeRelay(code,role,onReady,onError){
+  const topic='xoloyal-'+code,id=Math.random().toString(36).slice(2,10);
+  let to=null,es=null,last=0,alive=null,hello=null,closed=false,queue=Promise.resolve(),seen=new Set(),parts={};
+  const h={open:()=>{},data:()=>{},close:()=>{}};
+  const c={open:false,on(ev,f){h[ev]=f;return c;},
+    send(o){if(closed)return;const j=JSON.stringify(o);
+      if(j.length<=MAXP)post({d:o});
+      else{const mid=Math.random().toString(36).slice(2,8),n=Math.ceil(j.length/MAXP);for(let i=0;i<n;i++)post({c:[mid,i,n,j.slice(i*MAXP,(i+1)*MAXP)]});}},
+    close(){bye(true);}};
+  function post(m){m.f=id;if(to)m.t=to;const body=JSON.stringify(m);
+    queue=queue.then(()=>fetch(RELAY+topic,{method:'POST',body}).catch(()=>{}));return queue;}
+  function bye(tell){if(closed)return;closed=true;clearInterval(alive);clearInterval(hello);
+    if(tell){try{navigator.sendBeacon(RELAY+topic,JSON.stringify({f:id,t:to,x:1}));}catch(e){}}
+    try{es&&es.close();}catch(e){}
+    if(c.open){c.open=false;h.close();}}
+  function opened(peerId){to=peerId;last=Date.now();c.open=true;clearInterval(hello);
+    alive=setInterval(()=>{post({p:1});if(Date.now()-last>25000){bye(false);}},6000);
+    setTimeout(()=>h.open(),0);}
+  function got(m){
+    if(!m||m.f===id||typeof m.f!='string')return;
+    if(m.t&&m.t!==id)return;
+    if(role=='host'){
+      if(m.h){if(!to||to===m.f){if(!c.open){to=m.f;post({w:1});opened(m.f);}else post({w:1});}else{post({full:1,t:m.f});}return;}
+    }else{
+      if(m.full&&!c.open){onError('room is full');return;}
+      if(m.w&&!c.open){opened(m.f);return;}
+    }
+    if(!c.open||m.f!==to)return;
+    last=Date.now();
+    if(m.x){bye(false);return;}
+    if(m.d!==undefined)h.data(m.d);
+    else if(m.c){const [mid,i,n,p]=m.c;(parts[mid]=parts[mid]||[])[i]=p;
+      if(parts[mid].filter(x=>x!==undefined).length==n){const j=parts[mid].join('');delete parts[mid];try{h.data(JSON.parse(j));}catch(e){}}}
+  }
+  es=new EventSource(RELAY+topic+'/sse');
+  es.onopen=()=>{
+    if(es.ready)return;es.ready=true;
+    if(role=='host')onReady();
+    else{post({h:1});hello=setInterval(()=>{if(!c.open)post({h:1});},2500);}
+  };
+  es.onmessage=e=>{try{const ev=JSON.parse(e.data);if(seen.has(ev.id))return;seen.add(ev.id);got(JSON.parse(ev.message));}catch(x){}};
+  es.onerror=()=>{if(!es.ready&&es.readyState==2)onError("couldn't reach the relay, check your internet");};
+  c.destroy=()=>bye(true);
+  window.addEventListener('pagehide',()=>bye(true));
+  return c;
 }
 function status(m){$('info').textContent=m;}
-function fail(m){clearTimeout(joinTimer);status(m);if(peer){try{peer.destroy()}catch(e){}peer=null;}busy=false;}
-let busy=false,timer;
+function fail(m){clearTimeout(timer);clearTimeout(joinTimer);status(m);if(peer){try{peer.destroy()}catch(e){}peer=null;}busy=false;}
+let busy=false,timer,joinTimer;
 function start(onReady){
   if(busy)return;busy=true;status('connecting...');
   timer=setTimeout(()=>fail("couldn't reach the server, check your internet and try again"),12000);
-  loadLib(0,ok=>{
-    if(!ok){clearTimeout(timer);return fail("couldn't load the game library, check your internet");}
-    onReady();
-  });
-}
-function errText(e){
-  if(e.type=='peer-unavailable')return 'room not found, check the code';
-  if(e.type=='unavailable-id')return 'code taken, pick another';
-  return "couldn't connect ("+e.type+"), try again";
+  onReady();
 }
 function hostRoom(){
   const code=clean($('hostcode').value)||randomCode();
-  peer=new Peer(PREFIX+code,ICE);
-  peer.on('open',()=>{clearTimeout(timer);busy=false;mySym='X';$('menu').classList.add('hide');$('game').classList.remove('hide');
-    $('code').textContent=code.toUpperCase();$('msg').textContent='waiting for friend... tell them this code';board=Array(9).fill('');over=true;renderBar();});
-  peer.on('connection',c=>{
-    if(conn&&conn.open){c.on('open',()=>c.close());return;}   // room already has a player
-    $('code').textContent='';setup(c);});
-  peer.on('error',e=>{clearTimeout(timer);fail(errText(e));});
+  peer=makeRelay(code,'host',()=>{
+    clearTimeout(timer);busy=false;mySym='X';$('menu').classList.add('hide');$('game').classList.remove('hide');
+    $('code').textContent=code.toUpperCase();$('msg').textContent='waiting for friend... tell them this code';board=Array(9).fill('');over=true;renderBar();
+  },m=>fail(m));
+  setup(peer);
 }
-let joinTry=0,joinTimer;
 function joinRoom(){
   const code=clean($('join').value);
-  peer=new Peer(undefined,ICE);
-  peer.on('open',()=>{clearTimeout(timer);busy=false;mySym='O';status(joinTry?'joining... (retry '+joinTry+')':'joining...');
-    const c=peer.connect(PREFIX+code,{reliable:true});setup(c);
-    clearTimeout(joinTimer);
-    joinTimer=setTimeout(()=>{
-      if(c.open)return;
-      try{c.close()}catch(e){}
-      if(joinTry<2){joinTry++;try{peer.destroy()}catch(e){}peer=null;busy=false;status('taking long, retrying...');start(joinRoom);}
-      else{joinTry=0;fail("couldn't connect to the room after 3 tries. check the code and that your friend still has the page open, or try a different network");}
-    },15000);
-    c.on('open',()=>{clearTimeout(joinTimer);joinTry=0;});
-  });
-  peer.on('error',e=>{clearTimeout(timer);clearTimeout(joinTimer);joinTry=0;fail(errText(e));});
+  let c;
+  const gone=m=>fail(m);
+  c=peer=makeRelay(code,'join',()=>{},gone);
+  status('joining...');
+  // the host answers within a second or two if the room exists
+  clearTimeout(timer);
+  joinTimer=setTimeout(()=>{if(!c.open)fail('room not found. check the code and that your friend still has the page open');},15000);
+  mySym='O';setup(c);
 }
 $('host').onclick=()=>start(hostRoom);
-$('go').onclick=()=>{joinTry=0;if(!clean($('join').value)){status('enter the room code');return;}start(joinRoom);};
+$('go').onclick=()=>{if(!clean($('join').value)){status('enter the room code');return;}start(joinRoom);};
 </script></body></html>
