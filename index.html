@@ -137,7 +137,13 @@ const stNew=r=>({b:'.........',turn:(r%2==0)?'X':'O',round:r,over:false,w:null,r
 const isHost=()=>mySym=='X';
 const validSt=x=>x&&typeof x=='object'&&/^[XO.]{9}$/.test(x.b)&&(x.turn=='X'||x.turn=='O')&&Number.isInteger(x.seq)&&Number.isInteger(x.round)&&
   [x.px,x.po,x.pd].every(Number.isInteger)&&typeof x.over=='boolean'&&(x.w===null||(Array.isArray(x.w)&&x.w.every(k=>k>=0&&k<9)))&&['','X','O','d'].includes(x.res);
-function pushState(){if(conn&&conn.open&&st)conn.send({st});}
+let lastPush=0,pushT=null;
+function pushState(){
+  if(!(conn&&conn.open&&st))return;
+  const wait=1500-(Date.now()-lastPush);
+  if(wait>0){if(!pushT)pushT=setTimeout(()=>{pushT=null;pushState();},wait);return;}
+  lastPush=Date.now();conn.send({st});
+}
 function render(){
   board=st.b.split('').map(x=>x=='.'?'':x);over=st.over;turn=st.turn;round=st.round;
   cells.forEach((c,i)=>{c.textContent=board[i];c.className='cell'+(board[i]?' '+board[i].toLowerCase():'')+(st.w&&st.w.includes(i)?' win':'');});
@@ -162,23 +168,29 @@ function hostAgain(){
 let lastTap=0;
 function tap(i){
   if(!st||st.over||!conn||!conn.open||st.turn!=mySym||st.b[i]!='.')return;
-  if(Date.now()-lastTap<250)return;lastTap=Date.now();   // ignore bounce / spam taps
+  if(Date.now()-lastTap<400)return;lastTap=Date.now();   // ignore bounce / spam taps
   if(isHost()){hostMove(i,'X');return;}
   if(pending&&pending.seq==st.seq)return;   // already waiting for the host to answer
-  pending={mv:i,seq:st.seq};conn.send(pending);
+  pending={mv:i,seq:st.seq,at:Date.now(),n:0};conn.send({mv:i,seq:st.seq});
 }
 $('again').onclick=()=>{
   if(isHost()){hostAgain();return;}
   if(!st||!st.over)return;
-  pending={again:1,seq:st.seq};conn.send(pending);
+  pending={again:1,seq:st.seq,at:Date.now(),n:0};conn.send({again:1,seq:st.seq});
 };
 $('sync').onclick=()=>{if(isHost())pushState();else if(conn&&conn.open)conn.send({sync:1});lastChange=Date.now();$('sync').classList.add('hide');};
-setInterval(()=>{   // joiner resends its request until the host's state moves on; stuck turns show a resync button
-  if(pending){if(st&&st.seq==pending.seq&&conn&&conn.open)conn.send(pending);else pending=null;}
-  if(!isHost()&&conn&&conn.open&&!st)conn.send({sync:1});
-},3000);
-setInterval(()=>{if(isHost())pushState();},12000);   // host heartbeat keeps the joiner in sync (kept slow for the relay's rate limit)
-setInterval(()=>{$('sync').classList.toggle('hide',!(st&&!st.over&&conn&&conn.open&&Date.now()-lastChange>8000));},1000);
+setInterval(()=>{   // joiner resends its request (with growing gaps) until the host's state moves on
+  if(pending){
+    if(st&&st.seq==pending.seq&&conn&&conn.open){
+      pending.n=(pending.n||0);
+      const gap=[6000,12000,20000][Math.min(pending.n,2)];
+      if(Date.now()-(pending.at||0)>=gap){pending.at=Date.now();pending.n++;conn.send({mv:pending.mv,again:pending.again,seq:pending.seq});}
+    }else pending=null;
+  }
+  if(!isHost()&&conn&&conn.open&&!st&&Date.now()-(window.__syncAt||0)>8000){window.__syncAt=Date.now();conn.send({sync:1});}
+},1000);
+setInterval(()=>{if(isHost())pushState();},25000);   // host heartbeat keeps the joiner in sync (kept slow for the relay's rate limit)
+setInterval(()=>{$('sync').classList.toggle('hide',!(st&&!st.over&&conn&&conn.open&&Date.now()-lastChange>12000));},1000);
 function gotState(x){
   if(isHost()||!validSt(x))return;
   if(st&&x.seq<st.seq)return;
@@ -261,7 +273,7 @@ function setup(c){
   });
 }
 // ----- relay: both players talk through a free public pub/sub relay (ntfy.sh, no account), so it works on any network -----
-const VER='v6',RELAY='https://ntfy.sh/',MAXP=3000;
+const VER='v7',RELAY='https://ntfy.sh/',MAXP=3000;
 const DG={sent:0,recv:0,http:'-',sse:'-',rx:0,err:0,role:'-'};
 function makeRelay(code,role,onReady,onError){
   const topic='xoloyal-'+code,id=Math.random().toString(36).slice(2,10);
@@ -281,9 +293,10 @@ function makeRelay(code,role,onReady,onError){
   async function pump(){
     if(pumping)return;pumping=true;
     while(outq.length){const it=outq[0];it.started=true;
-      for(let k=0;k<4;k++){
+      for(let k=0;k<5;k++){
+        if(it.kind&&outq.some(x=>x!==it&&x.kind===it.kind))break;   // a newer one is waiting: drop this stale one
         try{const r=await fetch(RELAY+topic,{method:'POST',body:it.body});DG.http=r.status;if(r.ok){DG.sent++;break;}
-          await new Promise(z=>setTimeout(z,r.status==429?6000:1000*(k+1)));}
+          await new Promise(z=>setTimeout(z,r.status==429?(5000+k*3000):1000*(k+1)));}
         catch(e){DG.http='net';DG.err++;await new Promise(z=>setTimeout(z,1000*(k+1)));}}
       outq.shift();}
     pumping=false;}
@@ -292,7 +305,7 @@ function makeRelay(code,role,onReady,onError){
     try{es&&es.close();}catch(e){}
     if(c.open){c.open=false;h.close();}}
   function opened(peerId){to=peerId;last=Date.now();c.open=true;clearInterval(hello);
-    if(!alive)alive=setInterval(()=>{if(role!='host')post({p:1});if(!stale&&Date.now()-last>40000){stale=true;h.stale();}},10000);
+    if(!alive)alive=setInterval(()=>{if(role!='host')post({p:1});if(!stale&&Date.now()-last>75000){stale=true;h.stale();}},25000);
     setTimeout(()=>{if(!everOpen){everOpen=true;h.open();}else h.rejoin();},0);}
   function got(m){
     if(!m||m.f===id||typeof m.f!='string')return;
@@ -318,14 +331,14 @@ function makeRelay(code,role,onReady,onError){
     es.onopen=()=>{DG.sse='open';
       if(started)return;started=true;
       if(role=='host')onReady();
-      else{post({h:1});hello=setInterval(()=>{if(!c.open)post({h:1});},2500);}
+      else{post({h:1});hello=setInterval(()=>{if(!c.open)post({h:1});},4000);}
     };
     es.onmessage=e=>{try{const ev=JSON.parse(e.data);DG.rx=Date.now();if(ev.id)lastId=ev.id;if(seen.has(ev.id))return;seen.add(ev.id);DG.recv++;got(JSON.parse(ev.message));}catch(x){}};
     es.onerror=()=>{DG.sse='err';if(!started&&es.readyState==2)onError("couldn't reach the relay, check your internet");};
   }
   sub();
   // phones can silently stall a long-lived connection: reopen it (replaying from the last message id) when nothing has arrived for a while
-  const watch=setInterval(()=>{if(closed){clearInterval(watch);return;}if(Date.now()-DG.rx>20000){DG.sse='reopen';sub();DG.rx=Date.now();}},5000);
+  const watch=setInterval(()=>{if(closed){clearInterval(watch);return;}if(Date.now()-DG.rx>50000){DG.sse='reopen';sub();DG.rx=Date.now();}},5000);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!closed){sub();}});
   c.destroy=()=>bye(true);
   return c;
