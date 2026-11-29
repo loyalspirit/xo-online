@@ -272,37 +272,48 @@ function setup(c){
     if(d.muted&&Date.now()>=frMuteUntil){frMuteUntil=Date.now()+MUTE_MS;note(fr.name+' is muted for 15 seconds');}
   });
 }
-// ----- relay: both players talk through a free public pub/sub relay (ntfy.sh, no account), so it works on any network -----
-const VER='v7',RELAY='https://ntfy.sh/',MAXP=3000;
+// ----- relay: both players talk through free public MQTT brokers (no account, no daily quota), so it works on any network -----
+const VER='v8',MAXP=3000;
+const BROKERS=['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];   // used together, duplicates are dropped
+const MQ=['https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js','https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js'];
 const DG={sent:0,recv:0,http:'-',sse:'-',rx:0,err:0,role:'-'};
+function loadMqtt(i,done){
+  if(window.mqtt)return done(true);
+  if(i>=MQ.length)return done(false);
+  const t=document.createElement('script');t.src=MQ[i];
+  t.onload=()=>done(!!window.mqtt);t.onerror=()=>loadMqtt(i+1,done);
+  document.head.appendChild(t);
+}
+const rid=()=>Math.random().toString(36).slice(2,10);
 function makeRelay(code,role,onReady,onError){
-  const topic='xoloyal-'+code,id=Math.random().toString(36).slice(2,10);
-  let to=null,es=null,last=0,alive=null,hello=null,closed=false,queue=Promise.resolve(),seen=new Set(),parts={};
+  const topic='xoloyal/'+code,id=rid(),clients=[];
+  let to=null,last=0,alive=null,hello=null,closed=false,seen=new Set(),parts={},started=false;
   const h={open:()=>{},data:()=>{},close:()=>{},rejoin:()=>{},stale:()=>{},back:()=>{}};let stale=false,everOpen=false;
   const c={open:false,on(ev,f){h[ev]=f;return c;},
     send(o){if(closed)return;const j=JSON.stringify(o);
       if(j.length<=MAXP)post({d:o});
-      else{const mid=Math.random().toString(36).slice(2,8),n=Math.ceil(j.length/MAXP);for(let i=0;i<n;i++)post({c:[mid,i,n,j.slice(i*MAXP,(i+1)*MAXP)]});}},
+      else{const mid=rid(),n=Math.ceil(j.length/MAXP);for(let i=0;i<n;i++)post({c:[mid,i,n,j.slice(i*MAXP,(i+1)*MAXP)]});}},
     close(){bye(true);}};
   const outq=[];let pumping=false;
-  function post(m){m.f=id;if(to)m.t=to;const body=JSON.stringify(m);
-    // a newer state or request replaces an older one that has not left yet, so a slow relay never sends stale ones
+  function post(m){m.f=id;m.i=rid();if(to)m.t=to;const body=JSON.stringify(m);
+    // a newer state or request replaces an older one that has not left yet
     const kind=(m.d&&m.d.st)?'st':(m.d&&(m.d.mv!==undefined||m.d.again||m.d.sync))?'req':'';
     if(kind){const ex=outq.find(x=>x.kind===kind&&!x.started);if(ex){ex.body=body;return;}}
     outq.push({body,kind,started:false});pump();}
   async function pump(){
     if(pumping)return;pumping=true;
     while(outq.length){const it=outq[0];it.started=true;
-      for(let k=0;k<5;k++){
+      for(let k=0;k<40;k++){   // wait up to ~12s for a live connection
         if(it.kind&&outq.some(x=>x!==it&&x.kind===it.kind))break;   // a newer one is waiting: drop this stale one
-        try{const r=await fetch(RELAY+topic,{method:'POST',body:it.body});DG.http=r.status;if(r.ok){DG.sent++;break;}
-          await new Promise(z=>setTimeout(z,r.status==429?(5000+k*3000):1000*(k+1)));}
-        catch(e){DG.http='net';DG.err++;await new Promise(z=>setTimeout(z,1000*(k+1)));}}
+        const live=clients.filter(x=>x.connected);
+        if(live.length){live.forEach(x=>{try{x.publish(topic,it.body);}catch(e){DG.err++;}});DG.sent++;DG.http='mqtt';break;}
+        await new Promise(z=>setTimeout(z,300));
+      }
       outq.shift();}
     pumping=false;}
   function bye(tell){if(closed)return;closed=true;clearInterval(alive);clearInterval(hello);
-    if(tell){try{navigator.sendBeacon(RELAY+topic,JSON.stringify({f:id,t:to,x:1}));}catch(e){}}
-    try{es&&es.close();}catch(e){}
+    if(tell){try{const b=JSON.stringify({f:id,t:to,x:1,i:rid()});clients.forEach(x=>x.connected&&x.publish(topic,b));}catch(e){}}
+    setTimeout(()=>clients.forEach(x=>{try{x.end(true);}catch(e){}}),400);
     if(c.open){c.open=false;h.close();}}
   function opened(peerId){to=peerId;last=Date.now();c.open=true;clearInterval(hello);
     if(!alive)alive=setInterval(()=>{if(role!='host')post({p:1});if(!stale&&Date.now()-last>75000){stale=true;h.stale();}},25000);
@@ -323,23 +334,34 @@ function makeRelay(code,role,onReady,onError){
     else if(m.c){const [mid,i,n,p]=m.c;(parts[mid]=parts[mid]||[])[i]=p;
       if(parts[mid].filter(x=>x!==undefined).length==n){const j=parts[mid].join('');delete parts[mid];try{h.data(JSON.parse(j));}catch(e){}}}
   }
-  let lastId='',started=false;
-  function sub(){
-    if(closed)return;
-    try{es&&es.close();}catch(e){}
-    es=new EventSource(RELAY+topic+'/sse?since='+(lastId||'10s'));
-    es.onopen=()=>{DG.sse='open';
-      if(started)return;started=true;
-      if(role=='host')onReady();
-      else{post({h:1});hello=setInterval(()=>{if(!c.open)post({h:1});},4000);}
-    };
-    es.onmessage=e=>{try{const ev=JSON.parse(e.data);DG.rx=Date.now();if(ev.id)lastId=ev.id;if(seen.has(ev.id))return;seen.add(ev.id);DG.recv++;got(JSON.parse(ev.message));}catch(x){}};
-    es.onerror=()=>{DG.sse='err';if(!started&&es.readyState==2)onError("couldn't reach the relay, check your internet");};
+  function ready(){
+    if(started)return;started=true;
+    if(role=='host')onReady();
+    else{post({h:1});hello=setInterval(()=>{if(!c.open)post({h:1});},4000);}
   }
-  sub();
-  // phones can silently stall a long-lived connection: reopen it (replaying from the last message id) when nothing has arrived for a while
-  const watch=setInterval(()=>{if(closed){clearInterval(watch);return;}if(Date.now()-DG.rx>50000){DG.sse='reopen';sub();DG.rx=Date.now();}},5000);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!closed){sub();}});
+  loadMqtt(0,ok=>{
+    if(closed)return;
+    if(!ok){onError("couldn't load the game library, check your internet");return;}
+    BROKERS.forEach(u=>{
+      const cl=window.mqtt.connect(u,{clientId:'xo'+id+rid().slice(0,3),connectTimeout:10000,reconnectPeriod:2500,keepalive:30,clean:true});
+      cl.on('connect',()=>{
+        cl.subscribe(topic,{qos:0},err=>{
+          if(err)return;
+          DG.sse=clients.filter(x=>x.connected).length+' conn';
+          if(started&&c.open)h.rejoin();   // came back after a drop: resend the state
+          ready();
+        });
+      });
+      cl.on('close',()=>{DG.sse=clients.filter(x=>x.connected).length+' conn';});
+      cl.on('message',(t,buf)=>{
+        try{const m=JSON.parse(buf.toString());DG.rx=Date.now();
+          if(m.i){if(seen.has(m.i))return;seen.add(m.i);if(seen.size>500)seen.delete(seen.values().next().value);}
+          DG.recv++;got(m);}catch(x){}});
+      cl.on('error',()=>{DG.err++;});
+      clients.push(cl);
+    });
+    setTimeout(()=>{if(!started&&!closed)onError("couldn't reach the relay, check your internet");},18000);
+  });
   c.destroy=()=>bye(true);
   return c;
 }
@@ -353,7 +375,7 @@ function fail(m){clearTimeout(timer);clearTimeout(joinTimer);status(m);if(peer){
 let busy=false,timer,joinTimer;
 function start(onReady){
   if(busy)return;busy=true;status('connecting...');
-  timer=setTimeout(()=>fail("couldn't reach the server, check your internet and try again"),12000);
+  timer=setTimeout(()=>fail("couldn't reach the server, check your internet and try again"),22000);
   onReady();
 }
 function hostRoom(){
@@ -374,7 +396,7 @@ function joinRoom(){
   status('joining...');
   // the host answers within a second or two if the room exists
   clearTimeout(timer);
-  joinTimer=setTimeout(()=>{if(!c.open)fail('room not found. check the code and that your friend still has the page open');},15000);
+  joinTimer=setTimeout(()=>{if(!c.open)fail('room not found. check the code and that your friend still has the page open');},28000);
   mySym='O';setup(c);
 }
 $('host').onclick=()=>start(hostRoom);
