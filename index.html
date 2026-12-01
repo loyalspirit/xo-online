@@ -55,22 +55,23 @@ button:active{border-color:var(--o);color:var(--o);box-shadow:0 0 10px rgba(193,
 #board.sty-sharp .cell{border-radius:0}
 #board.sty-classic{background:var(--line);gap:2px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 #board.sty-classic .cell{background:var(--bg);border:none;border-radius:0}
-#gear{position:fixed;top:10px;left:10px;z-index:6;padding:8px;margin:0;background:transparent;border:none;color:var(--dim);line-height:0}
+#gear{position:fixed;top:10px;right:10px;z-index:6;width:42px;height:42px;padding:0;margin:0;border-radius:50%;background:var(--card);border:1px solid var(--line);color:var(--dim);display:flex;align-items:center;justify-content:center;line-height:0}
 #gear:active{color:var(--o)}
 @media(hover:hover){#gear:hover{color:var(--o);border:none;box-shadow:none}}
 #gear svg{display:block;shape-rendering:crispEdges}
 #setwrap{position:fixed;inset:0;z-index:10}
-#backdrop{position:absolute;inset:0;background:rgba(0,0,0,.65)}
-#settings{position:absolute;top:0;left:0;bottom:0;width:min(85vw,320px);background:var(--bg);border-right:1px solid var(--line);padding:18px 14px;overflow-y:auto;text-align:left;animation:slidein .18s ease-out}
+#setwrap{display:flex;align-items:center;justify-content:center}
+#backdrop{position:absolute;inset:0;background:rgba(0,0,0,.8)}
+#settings{position:relative;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px;width:min(92vw,440px);max-height:90vh;overflow:auto;text-align:center;animation:slidein .18s ease-out}
 @keyframes slidein{from{transform:translateX(-40px);opacity:0}to{transform:none;opacity:1}}
-#settings .lbl{font-family:'Silkscreen',monospace;font-size:10px;letter-spacing:3px;color:var(--dim);margin:2px 0 14px;text-align:center}
-#setx{width:100%;margin-top:16px}
-.opt{display:flex;align-items:center;justify-content:space-between;gap:4px;margin:10px 0;flex-wrap:wrap}
-.opt>span{font-family:'Silkscreen',monospace;font-size:10px;letter-spacing:2px;color:var(--dim);text-transform:uppercase}
-.pick{display:flex;flex-wrap:wrap;justify-content:flex-end}
-.pick button{font-size:9px;padding:7px 9px;margin:2px;letter-spacing:1px}
-.pick button.on{border-color:var(--o);color:var(--o);box-shadow:0 0 8px var(--winGlow)}
-input[type=range]{-webkit-appearance:none;appearance:none;width:150px;height:4px;background:var(--line);border:none;border-radius:2px;padding:0;margin:0 6px}
+#settings h2{margin:4px 0 6px;font-size:18px;font-family:'Silkscreen',monospace;letter-spacing:3px;text-transform:uppercase}
+#settings .lbl{font-size:12px;letter-spacing:1px;text-transform:uppercase;color:var(--dim);text-align:left;margin:10px 2px 2px}
+#setx{width:100%;margin:14px 0 4px;background:var(--o);border-color:var(--o);color:#fff}
+.opt{margin:0}
+.pick{display:flex;gap:8px;flex-wrap:wrap}
+.pick button{flex:1 1 auto;min-width:0;font-size:11px;padding:11px 6px;margin:3px 0;letter-spacing:1px}
+.pick button.on{background:var(--o);border-color:var(--o);color:#fff;box-shadow:0 0 8px var(--winGlow)}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:4px;background:var(--line);border:none;border-radius:2px;padding:0;margin:14px 0 8px}
 input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:var(--o);box-shadow:0 0 6px var(--oglow)}
 input[type=range]::-moz-range-thumb{width:14px;height:14px;border:none;border-radius:50%;background:var(--o)}
 #msg{min-height:26px;font-family:'Silkscreen',monospace;font-size:12px;letter-spacing:2px;text-transform:uppercase;color:var(--text)}
@@ -117,15 +118,21 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:none;border-ra
 
 <div id="setwrap" class="hide">
   <div id="backdrop"></div>
-  <div id="settings">
-    <div class="lbl">settings</div>
-    <div class="opt"><span>sound</span><div class="pick" data-k="sound"><button data-v="on">on</button><button data-v="off">off</button></div></div>
-    <div class="opt"><span>volume</span><input id="vol" type="range" min="0" max="100" step="5"></div>
-    <div class="opt"><span>theme</span><div class="pick" data-k="theme"><button data-v="blood">blood</button><button data-v="ghost">ghost</button><button data-v="ash">ash</button><button data-v="term">terminal</button></div></div>
-    <div class="opt"><span>board</span><div class="pick" data-k="board"><button data-v="rounded">rounded</button><button data-v="sharp">sharp</button><button data-v="classic">classic</button></div></div>
-    <div class="opt"><span>marks</span><div class="pick" data-k="marks"><button data-v="pixel">pixel</button><button data-v="plain">plain</button></div></div>
-    <div class="opt"><span>effects</span><div class="pick" data-k="fx"><button data-v="on">on</button><button data-v="off">off</button></div></div>
-    <button id="setx">close</button>
+    <div id="settings">
+    <h2>settings</h2>
+    <div class="lbl">sound</div>
+    <div class="opt"><div class="pick" data-k="sound"><button data-v="on">on</button><button data-v="off">off</button></div></div>
+    <div class="lbl">volume</div>
+    <div class="opt"><input id="vol" type="range" min="0" max="100" step="5"></div>
+    <div class="lbl">theme</div>
+    <div class="opt"><div class="pick" data-k="theme"><button data-v="blood">blood</button><button data-v="ghost">ghost</button><button data-v="ash">ash</button><button data-v="term">terminal</button></div></div>
+    <div class="lbl">board</div>
+    <div class="opt"><div class="pick" data-k="board"><button data-v="rounded">rounded</button><button data-v="sharp">sharp</button><button data-v="classic">classic</button></div></div>
+    <div class="lbl">marks</div>
+    <div class="opt"><div class="pick" data-k="marks"><button data-v="pixel">pixel</button><button data-v="plain">plain</button></div></div>
+    <div class="lbl">effects</div>
+    <div class="opt"><div class="pick" data-k="fx"><button data-v="on">on</button><button data-v="off">off</button></div></div>
+    <button id="setx">done</button>
   </div>
 </div>
 
@@ -135,10 +142,9 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:none;border-ra
   <div id="board"></div>
   <p id="msg"></p>
   <div id="diag" style="font-size:11px;color:#6f6f72;margin:4px"></div>
+  <button id="again" class="hide">next round</button>
   <div id="gopts">
-    <button id="again" class="hide">next round</button>
     <button id="sync" class="hide">resync</button>
-    <button id="snd">sound: on</button>
     <button id="leave">leave</button>
   </div>
   <div id="chat" class="hide">
@@ -209,7 +215,7 @@ document.addEventListener('pointerdown',()=>ac(),true);
 document.addEventListener('click',e=>{if(e.target.closest('button'))SND.click();},true);
 
 // ----- settings: sound, volume, theme, board, marks, bot speed, effects. saved in this browser -----
-let SET={sound:true,vol:70,theme:'blood',board:'rounded',marks:'pixel',fx:true};
+let SET={sound:true,vol:70,theme:'ghost',board:'rounded',marks:'pixel',fx:true};
 try{const s=JSON.parse(localStorage.getItem('xoSettings')||'{}');Object.keys(SET).forEach(k=>{if(s[k]!==undefined)SET[k]=s[k];});}catch(e){}
 try{if(localStorage.getItem('xoSettings')===null&&localStorage.getItem('xoSound')=='0')SET.sound=false;}catch(e){}
 let VOL=SET.vol/100,MARKS={X:'X',O:'O'};
@@ -220,11 +226,10 @@ function applySettings(){
   document.documentElement.dataset.fx=SET.fx?'on':'off';
   const bd=$('board');bd.classList.remove('sty-rounded','sty-sharp','sty-classic');bd.classList.add('sty-'+SET.board);
   MARKS=SET.marks=='plain'?{X:'\u2715',O:'\u25ef'}:{X:'X',O:'O'};
-  const sb=$('snd');if(sb)sb.textContent='sound: '+(SET.sound?'on':'off');
   const rv=$('vol');if(rv)rv.value=SET.vol;
   document.querySelectorAll('.pick').forEach(p=>{
     const k=p.dataset.k;
-    p.querySelectorAll('button').forEach(b=>b.classList.toggle('on',String(SET[k])==b.dataset.v));
+    p.querySelectorAll('button').forEach(b=>b.classList.toggle('on',(typeof SET[k]=='boolean'?(SET[k]?'on':'off'):String(SET[k]))==b.dataset.v));
   });
   if(st)cells.forEach((c,i)=>{c.textContent=st.b[i]=='.'?'':(MARKS[st.b[i]]||st.b[i]);});
 }
@@ -235,7 +240,6 @@ document.querySelectorAll('.pick button').forEach(b=>b.onclick=()=>{
 });
 $('vol').oninput=()=>{SET.vol=+$('vol').value;saveSettings();applySettings();};
 $('vol').onchange=()=>SND.turn();
-$('snd').onclick=()=>{SET.sound=!SET.sound;saveSettings();applySettings();};
 $('gear').onclick=()=>$('setwrap').classList.remove('hide');
 $('backdrop').onclick=()=>$('setwrap').classList.add('hide');
 $('setx').onclick=()=>$('setwrap').classList.add('hide');
