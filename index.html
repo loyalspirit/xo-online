@@ -41,6 +41,9 @@ button:active{border-color:var(--o);color:var(--o);box-shadow:0 0 10px rgba(193,
 .sec .lbl{font-family:'Silkscreen',monospace;font-size:10px;letter-spacing:3px;color:var(--dim);margin:2px 0 8px}
 #diff button{padding:10px 14px;font-size:11px}
 #info{color:var(--dim);margin:10px 0;min-height:22px;font-size:13px}
+body:has(#game:not(.hide)) #hubl{display:none}
+#code.sm{font-size:15px;letter-spacing:3px}
+#hubl{position:fixed;left:12px;top:12px;z-index:5;font:12px 'Silkscreen',monospace;color:#9a9a9f;text-decoration:none;border:1px solid #333;padding:6px 8px;border-radius:6px}
 #code{font-family:'Silkscreen',monospace;font-size:30px;letter-spacing:8px;color:var(--o);margin:12px;text-shadow:0 0 16px var(--oglow)}
 #bar{display:flex;justify-content:space-around;align-items:center;font-family:'Silkscreen',monospace;font-size:11px;letter-spacing:1px;margin:12px 0;gap:6px}
 #bar b{color:var(--o);font-size:14px}
@@ -86,6 +89,7 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:none;border-ra
 #chatrow{display:flex}#chatrow input{flex:1;width:auto;margin:6px 6px 0 0}#chatrow button{margin:6px 0 0;padding:10px 14px}
 </style></head><body>
 <button id="gear" aria-label="settings"><svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor"><path fill-rule="evenodd" d="M7 0h2v3H7zM7 13h2v3H7zM0 7h3v2H0zM13 7h3v2h-3zM2 2h3v3H2zM11 2h3v3h-3zM2 11h3v3H2zM11 11h3v3h-3zM4 4h8v8H4zM6 6h4v4H6z"/></svg></button>
+<a id="hubl" href="../games/">&lsaquo; games</a>
 <h1><span class="hx">X</span> <span class="ho">O</span></h1>
 <p class="tag">online tic tac toe</p>
 
@@ -454,7 +458,7 @@ function startBot(level){
   prevB='.........';prevOver=false;st=stNew(0);
   $('menu').classList.add('hide');$('game').classList.remove('hide');
   $('chat').classList.add('hide');$('sync').classList.add('hide');
-  $('code').textContent='vs computer · '+level;
+  $('code').textContent='vs computer · '+level;$('code').classList.add('sm');
   render();
 }
 $('vsbot').onclick=()=>$('diff').classList.toggle('hide');
@@ -636,7 +640,7 @@ function hostRoom(){
   const code=clean($('hostcode').value)||randomCode();
   peer=makeRelay(code,'host',()=>{
     clearTimeout(timer);busy=false;mySym='X';$('menu').classList.add('hide');$('game').classList.remove('hide');
-    $('code').textContent=code.toUpperCase();$('msg').textContent='waiting for friend... tell them this code';board=Array(9).fill('');over=true;renderBar();
+    $('code').classList.remove('sm');$('code').textContent=code.toUpperCase();$('msg').textContent='waiting for friend... tell them this code';board=Array(9).fill('');over=true;renderBar();
   },m=>fail(m));
   setup(peer);
 }
